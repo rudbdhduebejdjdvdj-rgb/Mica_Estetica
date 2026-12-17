@@ -29,7 +29,9 @@ class ChatInput(BaseModel):
     message:str
 
 def auth(authorization:Optional[str]):
-    if TOKEN and authorization!=f"Bearer {TOKEN}":
+    if not TOKEN:
+        raise HTTPException(503,"Configura ULTRON_TOKEN antes de iniciar el servidor.")
+    if authorization!=f"Bearer {TOKEN}":
         raise HTTPException(401,"Token ULTRON incorrecto.")
 
 def get_models():
