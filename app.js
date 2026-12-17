@@ -90,14 +90,14 @@ function classify(l) {
   // Vertical thumb position is independent of whether the left or right hand is shown.
   const thumbUp=thumbTip.y < thumbMcp.y-.12;
   const thumbDown=thumbTip.y > thumbMcp.y+.12;
-  if(extended===4)return "open_palm";
+  const thumbSpread=Math.hypot(l[4].x-l[5].x,l[4].y-l[5].y)/palmWidth;
+  if(extended===4)return thumbSpread>.48?"open_palm":"four";
   if(extended===0 && thumbUp)return "thumb_up";
   if(extended===0 && thumbDown)return "thumb_down";
   if(extended===0)return "fist";
   if(index&&!middle&&!ring&&!pinky)return "one";
   if(index&&middle&&!ring&&!pinky)return "two";
   if(index&&middle&&ring&&!pinky)return "three";
-  if(extended===4 && !thumbUp && !thumbDown)return "four";
   return "";
 }
 
