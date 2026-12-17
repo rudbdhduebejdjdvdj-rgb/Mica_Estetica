@@ -159,13 +159,13 @@ async function start() {
     try { landmarker=await HandLandmarker.createFromOptions(vision,options); }
     catch { options.baseOptions.delegate="CPU";landmarker=await HandLandmarker.createFromOptions(vision,options); }
     running=true;stableGesture="";stableFrames=0;lastVideoTime=-1;motionSamples=[];
-    lastGesture="";lastRepeatAt=0;actionLocked=false;neutralSince=0;lastUiGesture="";lastActionAt=0;
+    lastGesture="";lastRepeatAt=0;holdStartedAt=0;actionLocked=false;neutralSince=0;lastUiGesture="";lastActionAt=0;
     $("#cameraMsg").textContent="Cámara activa. Haz gestos claros dentro del recuadro.";
     loop();
   } catch(e) { $("#cameraMsg").textContent="No se pudo activar: "+e.message; }
 }
 function stop() {
-  running=false;actionLocked=false;neutralSince=0;lastRepeatAt=0;
+  running=false;actionLocked=false;neutralSince=0;lastRepeatAt=0;holdStartedAt=0;
   if(stream)stream.getTracks().forEach(t=>t.stop());
   stream=null;video.srcObject=null;
   if(landmarker){landmarker.close();landmarker=null;}
