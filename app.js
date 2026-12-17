@@ -116,8 +116,8 @@ function classify(l) {
       if(dy>.08)return "point_down";
     }
     if(Math.abs(dx)>Math.abs(dy)*1.15) {
-      if(dx<-.08)return "point_left";
-      if(dx>.08)return "point_right";
+      if(dx<-.08)return "point_right";
+      if(dx>.08)return "point_left";
     }
     return "one";
   }
