@@ -1,23 +1,186 @@
 import {FilesetResolver, HandLandmarker} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
-const $=s=>document.querySelector(s), video=$("#video"),canvas=$("#overlay"),ctx=canvas.getContext("2d");
-const defaults={open_palm:"home",fist:"back",thumb_up:"volume_up",thumb_down:"volume_down",one:"ok",two:"mute",swipe_left:"left",swipe_right:"right"};
-let mappings={...defaults,...JSON.parse(localStorage.getItem("ultron-maps")||"{}")},bridge=localStorage.getItem("ultron-bridge")||"http://127.0.0.1:8765",stream=null,landmarker=null,running=false,lastGesture="",lastAt=0,prevX=null,prevTime=0;
-const labels={open_palm:["✋","Palma abierta"],fist:["✊","Puño"],thumb_up:["👍","Pulgar arriba"],thumb_down:["👎","Pulgar abajo"],one:["☝️","Un dedo"],two:["✌️","Dos dedos"],swipe_left:["⬅️","Deslizar izquierda"],swipe_right:["➡️","Deslizar derecha"]};
-const commands=["home","back","up","down","left","right","ok","menu","volume_up","volume_down","mute","power","youtube","netflix","prime","disney"];
-function render(){ $("#gesturePreview").innerHTML=Object.entries(labels).slice(0,5).map(([k,v])=>'<div class="gesture"><strong>'+v[0]+'</strong><span>'+v[1]+'</span></div>').join("");$("#mappingList").innerHTML=Object.entries(labels).map(([k,v])=>'<div class="maprow"><label>'+v[0]+' &nbsp; '+v[1]+'</label><select data-map="'+k+'">'+commands.map(c=>'<option '+(mappings[k]===c?'selected':'')+' value="'+c+'">'+c+'</option>').join("")+'</select></div>').join("");}
+
+const $ = s => document.querySelector(s);
+const video = $("#video"), canvas = $("#overlay"), ctx = canvas.getContext("2d");
+const defaults = {
+  open_palm:"home", fist:"back", thumb_up:"volume_up", thumb_down:"volume_down",
+  one:"ok", two:"mute", three:"menu", four:"home", pinch:"ok",
+  swipe_left:"left", swipe_right:"right", swipe_up:"up", swipe_down:"down"
+};
+const labels = {
+  open_palm:["✋","Palma abierta"], fist:["✊","Puño"],
+  thumb_up:["👍","Pulgar arriba"], thumb_down:["👎","Pulgar abajo"],
+  one:["☝️","Un dedo"], two:["✌️","Dos dedos"], three:["🤟","Tres dedos"],
+  four:["🖖","Cuatro dedos"], pinch:["🤏","Pinza"],
+  swipe_left:["⬅️","Barrido izquierda"], swipe_right:["➡️","Barrido derecha"],
+  swipe_up:["⬆️","Barrido arriba"], swipe_down:["⬇️","Barrido abajo"]
+};
+const commands = ["home","back","up","down","left","right","ok","menu","volume_up","volume_down","mute","power","youtube","netflix","prime","disney"];
+const commandNames = {
+  home:"Inicio",back:"Atrás",up:"Arriba",down:"Abajo",left:"Izquierda",right:"Derecha",
+  ok:"Aceptar",menu:"Menú",volume_up:"Subir volumen",volume_down:"Bajar volumen",
+  mute:"Silencio",power:"Encendido",youtube:"YouTube",netflix:"Netflix",prime:"Prime Video",disney:"Disney+"
+};
+let mappings = {...defaults};
+try { mappings = {...defaults, ...JSON.parse(localStorage.getItem("ultron-maps") || "{}")}; } catch {}
+let bridge = localStorage.getItem("ultron-bridge") || "http://127.0.0.1:8765";
+let stream = null, landmarker = null, running = false, lastGesture = "", lastAt = 0;
+let stableGesture = "", stableFrames = 0, lastVideoTime = -1, motionSamples = [], lastSwipeAt = 0;
+const COOLDOWN_MS = 520;
+
+function render() {
+  $("#gesturePreview").innerHTML = Object.entries(labels).map(([k,v]) =>
+    '<div class="gesture"><strong>'+v[0]+'</strong><span>'+v[1]+'</span></div>').join("");
+  $("#mappingList").innerHTML = Object.entries(labels).map(([k,v]) =>
+    '<div class="maprow"><label>'+v[0]+' &nbsp; '+v[1]+'</label><select data-map="'+k+'">'+
+    commands.map(c=>'<option '+(mappings[k]===c?'selected':'')+' value="'+c+'">'+commandNames[c]+'</option>').join("")+
+    '</select></div>').join("");
+}
 render();
-document.querySelectorAll(".nav").forEach(b=>b.onclick=()=>showPage(b.dataset.page));document.querySelectorAll("[data-goto]").forEach(b=>b.onclick=()=>showPage(b.dataset.goto));
-function showPage(p){document.querySelectorAll(".page").forEach(x=>x.classList.toggle("show",x.id===p));document.querySelectorAll(".nav").forEach(x=>x.classList.toggle("active",x.dataset.page===p));$("#pageTitle").textContent=({studio:"Estudio de gestos",gestures:"Mis gestos",remote:"Mando TV",settings:"Ajustes"})[p];}
-$("#mappingList").addEventListener("change",e=>{if(e.target.dataset.map){mappings[e.target.dataset.map]=e.target.value;localStorage.setItem("ultron-maps",JSON.stringify(mappings));}});
+document.querySelectorAll(".nav").forEach(b=>b.onclick=()=>showPage(b.dataset.page));
+document.querySelectorAll("[data-goto]").forEach(b=>b.onclick=()=>showPage(b.dataset.goto));
+function showPage(p) {
+  document.querySelectorAll(".page").forEach(x=>x.classList.toggle("show",x.id===p));
+  document.querySelectorAll(".nav").forEach(x=>x.classList.toggle("active",x.dataset.page===p));
+  $("#pageTitle").textContent=({studio:"Estudio de gestos",gestures:"Mis gestos",remote:"Mando TV",settings:"Ajustes"})[p];
+}
+$("#mappingList").addEventListener("change",e=>{
+  if(e.target.dataset.map){mappings[e.target.dataset.map]=e.target.value;localStorage.setItem("ultron-maps",JSON.stringify(mappings));}
+});
 $("#resetMappings").onclick=()=>{mappings={...defaults};localStorage.setItem("ultron-maps",JSON.stringify(mappings));render();};
-$("#bridgeUrl").value=bridge;$("#saveSettings").onclick=()=>{bridge=$("#bridgeUrl").value.replace(/\/$/,"");localStorage.setItem("ultron-bridge",bridge);$("#settingsMsg").textContent="Ajustes guardados.";checkBridge();};
-async function checkBridge(){try{const r=await fetch(bridge+"/api/status");if(!r.ok)throw 0;$("#connection").textContent="Puente local conectado";$("#connection").previousElementSibling.style.background="#73e0d1";}catch{$("#connection").textContent="Puente local sin conectar";}}checkBridge();
-async function send(cmd){try{const r=await fetch(bridge+"/api/action",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:cmd})});const j=await r.json();if(!r.ok)throw Error(j.error||"Error");$("#lastAction").innerHTML=cmd+'<span>Comando enviado correctamente.</span>';$("#remoteMsg").textContent="Comando enviado: "+cmd;}catch(e){$("#remoteMsg").textContent="No se pudo enviar. Comprueba el puente local: "+e.message;}}
+$("#bridgeUrl").value=bridge;
+$("#saveSettings").onclick=()=>{bridge=$("#bridgeUrl").value.trim().replace(/\/$/,"");localStorage.setItem("ultron-bridge",bridge);$("#settingsMsg").textContent="Ajustes guardados.";checkBridge();};
+
+async function checkBridge() {
+  try {
+    const r=await fetch(bridge+"/api/status",{signal:AbortSignal.timeout(1800)});
+    if(!r.ok)throw Error("HTTP "+r.status);
+    $("#connection").textContent="Puente local conectado";
+    $("#connection").previousElementSibling.style.background="#73e0d1";
+  } catch {
+    $("#connection").textContent="Puente local sin conectar";
+    $("#connection").previousElementSibling.style.background="#e5b968";
+  }
+}
+checkBridge();
+
+async function send(cmd) {
+  if(!cmd)return;
+  try {
+    const r=await fetch(bridge+"/api/action",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({action:cmd}),signal:AbortSignal.timeout(2500)
+    });
+    const j=await r.json();
+    if(!r.ok)throw Error(j.error||"Error "+r.status);
+    $("#lastAction").innerHTML=(commandNames[cmd]||cmd)+'<span>Orden ejecutada.</span>';
+    $("#remoteMsg").textContent="Orden enviada: "+(commandNames[cmd]||cmd);
+  } catch(e) { $("#remoteMsg").textContent="No se pudo enviar: "+e.message; }
+}
 document.querySelectorAll("[data-cmd]").forEach(b=>b.onclick=()=>send(b.dataset.cmd));
-function fingerUp(lm,tip,pip){return lm[tip].y<lm[pip].y-.025}
-function classify(l){const index=fingerUp(l,8,6),middle=fingerUp(l,12,10),ring=fingerUp(l,16,14),pinky=fingerUp(l,20,18),thumb=l[4].x>l[3].x;const n=[index,middle,ring,pinky].filter(Boolean).length;if(n===4)return "open_palm";if(n===0&&!thumb)return "fist";if(thumb&&n===0)return l[4].y<l[3].y?"thumb_up":"thumb_down";if(index&& !middle&&!ring&&!pinky)return "one";if(index&&middle&&!ring&&!pinky)return "two";return "";}
-async function start(){try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user",width:1280,height:720},audio:false});video.srcObject=stream;await video.play();const vision=await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");landmarker=await HandLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",delegate:"GPU"},runningMode:"VIDEO",numHands:1});running=true;$("#cameraMsg").textContent="Cámara activa. Mantén la mano dentro del recuadro.";loop();}catch(e){$("#cameraMsg").textContent="No se pudo activar: "+e.message+". En iPhone necesitas HTTPS."}}
-function stop(){running=false;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;ctx.clearRect(0,0,canvas.width,canvas.height);$("#cameraMsg").textContent="Cámara detenida."}
+
+const up = (lm,tip,pip) => lm[tip].y < lm[pip].y - .035;
+function classify(l) {
+  const index=up(l,8,6), middle=up(l,12,10), ring=up(l,16,14), pinky=up(l,20,18);
+  const extended=[index,middle,ring,pinky].filter(Boolean).length;
+  const thumbTip=l[4], thumbIp=l[3], thumbMcp=l[2];
+  const palmWidth=Math.max(.001,Math.hypot(l[5].x-l[17].x,l[5].y-l[17].y));
+  const pinchDistance=Math.hypot(l[4].x-l[8].x,l[4].y-l[8].y)/palmWidth;
+  if(pinchDistance<.34)return "pinch";
+  // Vertical thumb position is independent of whether the left or right hand is shown.
+  const thumbUp=thumbTip.y < thumbMcp.y-.12;
+  const thumbDown=thumbTip.y > thumbMcp.y+.12;
+  if(extended===4)return "open_palm";
+  if(extended===0 && thumbUp)return "thumb_up";
+  if(extended===0 && thumbDown)return "thumb_down";
+  if(extended===0)return "fist";
+  if(index&&!middle&&!ring&&!pinky)return "one";
+  if(index&&middle&&!ring&&!pinky)return "two";
+  if(index&&middle&&ring&&!pinky)return "three";
+  if(extended===4 && !thumbUp && !thumbDown)return "four";
+  return "";
+}
+
+function detectSwipe(l, now) {
+  const x=l[9].x, y=l[9].y;
+  motionSamples.push({x,y,t:now});
+  while(motionSamples.length && now-motionSamples[0].t>260)motionSamples.shift();
+  if(now-lastSwipeAt<650 || motionSamples.length<2)return "";
+  const first=motionSamples[0], dt=now-first.t;
+  if(dt<75)return "";
+  const dx=x-first.x, dy=y-first.y;
+  if(Math.abs(dx)>.20 && Math.abs(dx)>Math.abs(dy)*1.25) {
+    lastSwipeAt=now;motionSamples=[];return dx>0?"swipe_left":"swipe_right";
+  }
+  if(Math.abs(dy)>.20 && Math.abs(dy)>Math.abs(dx)*1.25) {
+    lastSwipeAt=now;motionSamples=[];return dy>0?"swipe_up":"swipe_down";
+  }
+  return "";
+}
+
+async function start() {
+  try {
+    if(!navigator.mediaDevices?.getUserMedia)throw Error("La cámara necesita abrirse desde localhost o HTTPS.");
+    $("#cameraMsg").textContent="Preparando cámara y modelo…";
+    stream=await navigator.mediaDevices.getUserMedia({
+      video:{facingMode:"user",width:{ideal:640},height:{ideal:480},frameRate:{ideal:30,max:30}},audio:false
+    });
+    video.srcObject=stream;await video.play();
+    const vision=await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+    const options={baseOptions:{
+      modelAssetPath:"https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+      delegate:"GPU"
+    },runningMode:"VIDEO",numHands:1,minHandDetectionConfidence:.55,minHandPresenceConfidence:.5,minTrackingConfidence:.55};
+    try { landmarker=await HandLandmarker.createFromOptions(vision,options); }
+    catch { options.baseOptions.delegate="CPU";landmarker=await HandLandmarker.createFromOptions(vision,options); }
+    running=true;stableGesture="";stableFrames=0;lastVideoTime=-1;motionSamples=[];
+    $("#cameraMsg").textContent="Cámara activa. Haz gestos claros dentro del recuadro.";
+    loop();
+  } catch(e) { $("#cameraMsg").textContent="No se pudo activar: "+e.message; }
+}
+function stop() {
+  running=false;
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  stream=null;video.srcObject=null;
+  if(landmarker){landmarker.close();landmarker=null;}
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  $("#cameraMsg").textContent="Cámara detenida.";
+}
 $("#startCamera").onclick=start;$("#stopCamera").onclick=stop;
-function loop(){if(!running)return; if(video.readyState>=2){canvas.width=video.videoWidth;canvas.height=video.videoHeight;const result=landmarker.detectForVideo(video,performance.now());ctx.clearRect(0,0,canvas.width,canvas.height);if(result.landmarks?.length){const l=result.landmarks[0];ctx.fillStyle="#73e0d1";l.forEach(p=>{ctx.beginPath();ctx.arc(p.x*canvas.width,p.y*canvas.height,5,0,Math.PI*2);ctx.fill()});let g=classify(l),now=Date.now();const x=l[9].x;if(prevX!==null&&now-prevTime>120&&Math.abs(x-prevX)>.22){g=x<prevX?"swipe_right":"swipe_left";}prevX=x;prevTime=now;if(g){const [emoji,name]=labels[g];$("#detected").innerHTML=emoji+" "+name+"<span>Reconocimiento aproximado · una mano</span>";$("#confidence").textContent="Detectado";if(g!==lastGesture&&now-lastAt>1200){lastGesture=g;lastAt=now;send(mappings[g]);}}}else{$("#detected").innerHTML="Esperando una mano<span>Coloca la mano frente a la cámara.</span>";$("#confidence").textContent="—";prevX=null;}}requestAnimationFrame(loop);}
+
+function loop() {
+  if(!running)return;
+  if(video.readyState>=2 && video.currentTime!==lastVideoTime) {
+    lastVideoTime=video.currentTime;
+    canvas.width=video.videoWidth;canvas.height=video.videoHeight;
+    const now=performance.now(), result=landmarker.detectForVideo(video,now);
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    if(result.landmarks?.length) {
+      const l=result.landmarks[0];
+      ctx.fillStyle="#73e0d1";
+      for(const p of l){ctx.beginPath();ctx.arc(p.x*canvas.width,p.y*canvas.height,3,0,Math.PI*2);ctx.fill();}
+      let g=detectSwipe(l,now)||classify(l);
+      if(g===stableGesture)stableFrames++;else{stableGesture=g;stableFrames=1;}
+      const swipe=g.startsWith("swipe_");
+      if(g) {
+        const [emoji,name]=labels[g];
+        $("#detected").innerHTML=emoji+" "+name+"<span>"+(swipe?"Movimiento detectado":"Gesto reconocido")+"</span>";
+        $("#confidence").textContent="Detectado";
+        if((swipe||stableFrames>=3) && (g!==lastGesture || now-lastAt>COOLDOWN_MS)) {
+          lastGesture=g;lastAt=now;
+          const cmd=mappings[g];if(cmd)send(cmd);
+        }
+      } else {
+        $("#detected").innerHTML="Mano detectada<span>Prueba un gesto de la biblioteca.</span>";
+        $("#confidence").textContent="En espera";
+        if(stableFrames>5)lastGesture="";
+      }
+    } else {
+      $("#detected").innerHTML="Esperando una mano<span>Coloca la mano frente a la cámara.</span>";
+      $("#confidence").textContent="—";
+      stableGesture="";stableFrames=0;lastGesture="";motionSamples=[];
+    }
+  }
+  requestAnimationFrame(loop);
+}
 window.addEventListener("beforeunload",stop);
