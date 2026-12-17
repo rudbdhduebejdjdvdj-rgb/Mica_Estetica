@@ -26,9 +26,12 @@ try { mappings = {...defaults, ...JSON.parse(localStorage.getItem("ultron-maps")
 let bridge = localStorage.getItem("ultron-bridge") || "http://127.0.0.1:8765";
 let stream = null, landmarker = null, running = false, lastGesture = "", lastAt = 0;
 let stableGesture = "", stableFrames = 0, lastVideoTime = -1, motionSamples = [], lastSwipeAt = 0;
-const HOLD_REPEAT_MS = 280;
+const HOLD_REPEAT_MS = 380;
+const ONE_SHOT_COOLDOWN_MS = 750;
+const NEUTRAL_REARM_MS = 280;
 const REPEATABLE_ACTIONS = new Set(["volume_up","volume_down","up","down","left","right"]);
 let lastRepeatAt = 0, sendInFlight = false;
+let actionLocked = false, neutralSince = 0, lastUiGesture = "";
 
 function render() {
   $("#gesturePreview").innerHTML = Object.entries(labels).map(([k,v]) =>
@@ -138,12 +141,13 @@ async function start() {
     try { landmarker=await HandLandmarker.createFromOptions(vision,options); }
     catch { options.baseOptions.delegate="CPU";landmarker=await HandLandmarker.createFromOptions(vision,options); }
     running=true;stableGesture="";stableFrames=0;lastVideoTime=-1;motionSamples=[];
+    lastGesture="";lastRepeatAt=0;actionLocked=false;neutralSince=0;lastUiGesture="";
     $("#cameraMsg").textContent="Cámara activa. Haz gestos claros dentro del recuadro.";
     loop();
   } catch(e) { $("#cameraMsg").textContent="No se pudo activar: "+e.message; }
 }
 function stop() {
-  running=false;
+  running=false;actionLocked=false;neutralSince=0;lastRepeatAt=0;
   if(stream)stream.getTracks().forEach(t=>t.stop());
   stream=null;video.srcObject=null;
   if(landmarker){landmarker.close();landmarker=null;}
@@ -154,44 +158,70 @@ $("#startCamera").onclick=start;$("#stopCamera").onclick=stop;
 
 function loop() {
   if(!running)return;
+  // Analiza solo cuando llega un fotograma nuevo de la cámara; no duplica inferencias.
   if(video.readyState>=2 && video.currentTime!==lastVideoTime) {
     lastVideoTime=video.currentTime;
     canvas.width=video.videoWidth;canvas.height=video.videoHeight;
     const now=performance.now(), result=landmarker.detectForVideo(video,now);
     ctx.clearRect(0,0,canvas.width,canvas.height);
+
     if(result.landmarks?.length) {
       const l=result.landmarks[0];
       ctx.fillStyle="#73e0d1";
-      for(const p of l){ctx.beginPath();ctx.arc(p.x*canvas.width,p.y*canvas.height,3,0,Math.PI*2);ctx.fill();}
-      let g=detectSwipe(l,now)||classify(l);
+      for(const p of l){ctx.beginPath();ctx.arc(p.x*canvas.width,p.y*canvas.height,2.5,0,Math.PI*2);ctx.fill();}
+
+      const g=detectSwipe(l,now)||classify(l);
       if(g===stableGesture)stableFrames++;else{stableGesture=g;stableFrames=1;lastRepeatAt=0;}
       const swipe=g.startsWith("swipe_");
+
       if(g) {
-        const [emoji,name]=labels[g];
-        $("#detected").innerHTML=emoji+" "+name+"<span>"+(swipe?"Movimiento detectado":"Gesto reconocido · mantén para repetir acciones continuas")+"</span>";
-        $("#confidence").textContent="Detectado";
+        neutralSince=0;
+        if(g!==lastUiGesture) {
+          const [emoji,name]=labels[g];
+          $("#detected").innerHTML=emoji+" "+name+"<span>"+(swipe?"Movimiento detectado":"Gesto reconocido")+"</span>";
+          $("#confidence").textContent="Detectado";
+          lastUiGesture=g;
+        }
+
         if(swipe) {
-          if(g!==lastGesture && stableFrames===1) send(mappings[g]);
-          lastGesture=g;
-        } else if(stableFrames>=3) {
+          // Los barridos son siempre acciones únicas, con bloqueo antirrepetición.
+          if(stableFrames>=2 && !actionLocked && now-lastSwipeAt>=0) {
+            actionLocked=true;lastGesture=g;
+            send(mappings[g]);
+          }
+        } else if(stableFrames>=2) {
           const cmd=mappings[g];
           if(cmd && REPEATABLE_ACTIONS.has(cmd)) {
+            // Volumen y navegación se repiten solo mientras el gesto siga estable.
             if(!lastRepeatAt || now-lastRepeatAt>=HOLD_REPEAT_MS) {
               lastRepeatAt=now;send(cmd);
             }
-          } else if(g!==lastGesture) {
-            lastGesture=g;send(cmd);
+          } else if(!actionLocked && g!==lastGesture) {
+            // Una orden por gesto. Para otra orden hay que pasar por posición neutral.
+            actionLocked=true;lastGesture=g;
+            send(cmd);
           }
         }
       } else {
-        $("#detected").innerHTML="Mano detectada<span>Prueba un gesto de la biblioteca.</span>";
-        $("#confidence").textContent="En espera";
-        if(stableFrames>2){lastGesture="";lastRepeatAt=0;}
+        if(lastUiGesture!=="neutral") {
+          $("#detected").innerHTML="Mano detectada<span>Posición neutral: listo para otro gesto.</span>";
+          $("#confidence").textContent="Rearmando";
+          lastUiGesture="neutral";
+        }
+        lastRepeatAt=0;
+        if(!neutralSince)neutralSince=now;
+        if(now-neutralSince>=NEUTRAL_REARM_MS) {
+          actionLocked=false;lastGesture="";
+        }
       }
     } else {
-      $("#detected").innerHTML="Esperando una mano<span>Coloca la mano frente a la cámara.</span>";
-      $("#confidence").textContent="—";
-      stableGesture="";stableFrames=0;lastGesture="";lastRepeatAt=0;motionSamples=[];
+      if(lastUiGesture!=="none") {
+        $("#detected").innerHTML="Esperando una mano<span>Coloca la mano frente a la cámara.</span>";
+        $("#confidence").textContent="—";
+        lastUiGesture="none";
+      }
+      stableGesture="";stableFrames=0;lastGesture="";lastRepeatAt=0;
+      actionLocked=false;neutralSince=0;motionSamples=[];
     }
   }
   requestAnimationFrame(loop);
