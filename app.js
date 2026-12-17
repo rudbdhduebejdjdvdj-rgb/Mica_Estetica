@@ -4,13 +4,16 @@ const $ = s => document.querySelector(s);
 const video = $("#video"), canvas = $("#overlay"), ctx = canvas.getContext("2d");
 const defaults = {
   open_palm:"home", fist:"back", thumb_up:"volume_up", thumb_down:"volume_down",
-  one:"ok", two:"mute", three:"menu", four:"home", pinch:"ok",
+  one:"ok", point_up:"up", point_down:"down", point_left:"left", point_right:"right",
+  two:"mute", three:"menu", four:"home", pinch:"ok",
   swipe_left:"left", swipe_right:"right", swipe_up:"up", swipe_down:"down"
 };
 const labels = {
   open_palm:["✋","Palma abierta"], fist:["✊","Puño"],
   thumb_up:["👍","Pulgar arriba"], thumb_down:["👎","Pulgar abajo"],
-  one:["☝️","Un dedo"], two:["✌️","Dos dedos"], three:["🤟","Tres dedos"],
+  one:["☝️","Un dedo en diagonal"], point_up:["☝️","Dedo hacia arriba"],
+  point_down:["👇","Dedo hacia abajo"], point_left:["👈","Dedo hacia la izquierda"],
+  point_right:["👉","Dedo hacia la derecha"], two:["✌️","Dos dedos"], three:["🤟","Tres dedos"],
   four:["🖖","Cuatro dedos"], pinch:["🤏","Pinza"],
   swipe_left:["⬅️","Barrido izquierda"], swipe_right:["➡️","Barrido derecha"],
   swipe_up:["⬆️","Barrido arriba"], swipe_down:["⬇️","Barrido abajo"]
@@ -26,11 +29,14 @@ try { mappings = {...defaults, ...JSON.parse(localStorage.getItem("ultron-maps")
 let bridge = localStorage.getItem("ultron-bridge") || "http://127.0.0.1:8765";
 let stream = null, landmarker = null, running = false, lastGesture = "", lastAt = 0;
 let stableGesture = "", stableFrames = 0, lastVideoTime = -1, motionSamples = [], lastSwipeAt = 0;
-const HOLD_REPEAT_MS = 380;
-const ONE_SHOT_COOLDOWN_MS = 750;
-const NEUTRAL_REARM_MS = 280;
+const HOLD_REPEAT_START_MS = 300;
+const HOLD_REPEAT_MIN_MS = 110;
+const HOLD_ACCELERATION_MS = 1800;
+const ONE_SHOT_COOLDOWN_MS = 500;
+const NEUTRAL_REARM_MS = 180;
+const MIN_STABLE_FRAMES = 3;
 const REPEATABLE_ACTIONS = new Set(["volume_up","volume_down","up","down","left","right"]);
-let lastRepeatAt = 0, sendInFlight = false;
+let lastRepeatAt = 0, holdStartedAt = 0, sendInFlight = false;
 let actionLocked = false, neutralSince = 0, lastUiGesture = "", lastActionAt = 0;
 
 function render() {
@@ -102,7 +108,19 @@ function classify(l) {
   if(extended===0 && thumbUp)return "thumb_up";
   if(extended===0 && thumbDown)return "thumb_down";
   if(extended===0)return "fist";
-  if(index&&!middle&&!ring&&!pinky)return "one";
+  if(index&&!middle&&!ring&&!pinky) {
+    // La dirección se calcula en coordenadas de la imagen usando el eje del índice.
+    const dx=l[8].x-l[5].x, dy=l[8].y-l[5].y;
+    if(Math.abs(dy)>Math.abs(dx)*1.15) {
+      if(dy<-.08)return "point_up";
+      if(dy>.08)return "point_down";
+    }
+    if(Math.abs(dx)>Math.abs(dy)*1.15) {
+      if(dx<-.08)return "point_left";
+      if(dx>.08)return "point_right";
+    }
+    return "one";
+  }
   if(index&&middle&&!ring&&!pinky)return "two";
   if(index&&middle&&ring&&!pinky)return "three";
   return "";
@@ -116,11 +134,11 @@ function detectSwipe(l, now) {
   const first=motionSamples[0], dt=now-first.t;
   if(dt<75)return "";
   const dx=x-first.x, dy=y-first.y;
-  if(Math.abs(dx)>.20 && Math.abs(dx)>Math.abs(dy)*1.25) {
+  if(Math.abs(dx)>.16 && Math.abs(dx)>=Math.abs(dy)) {
     lastSwipeAt=now;motionSamples=[];return dx>0?"swipe_left":"swipe_right";
   }
-  if(Math.abs(dy)>.20 && Math.abs(dy)>Math.abs(dx)*1.25) {
-    lastSwipeAt=now;motionSamples=[];return dy>0?"swipe_up":"swipe_down";
+  if(Math.abs(dy)>.16 && Math.abs(dy)>Math.abs(dx)) {
+    lastSwipeAt=now;motionSamples=[];return dy>0?"swipe_down":"swipe_up";
   }
   return "";
 }
@@ -171,7 +189,7 @@ function loop() {
       for(const p of l){ctx.beginPath();ctx.arc(p.x*canvas.width,p.y*canvas.height,2.5,0,Math.PI*2);ctx.fill();}
 
       const g=detectSwipe(l,now)||classify(l);
-      if(g===stableGesture)stableFrames++;else{stableGesture=g;stableFrames=1;lastRepeatAt=0;}
+      if(g===stableGesture)stableFrames++;else{stableGesture=g;stableFrames=1;lastRepeatAt=0;holdStartedAt=0;}
       const swipe=g.startsWith("swipe_");
 
       if(g) {
@@ -189,11 +207,14 @@ function loop() {
             actionLocked=true;lastGesture=g;lastActionAt=now;
             send(mappings[g]);
           }
-        } else if(stableFrames>=2) {
+        } else if(stableFrames>=MIN_STABLE_FRAMES) {
           const cmd=mappings[g];
           if(cmd && REPEATABLE_ACTIONS.has(cmd) && !actionLocked) {
-            // Volumen y navegación se repiten solo mientras el gesto siga estable.
-            if(!lastRepeatAt || now-lastRepeatAt>=HOLD_REPEAT_MS) {
+            // Mantener el gesto acelera gradualmente, con un límite para no saturar el puente.
+            if(!holdStartedAt)holdStartedAt=now;
+            const progress=Math.min(1,(now-holdStartedAt)/HOLD_ACCELERATION_MS);
+            const repeatInterval=Math.round(HOLD_REPEAT_START_MS-(HOLD_REPEAT_START_MS-HOLD_REPEAT_MIN_MS)*progress);
+            if(!lastRepeatAt || now-lastRepeatAt>=repeatInterval) {
               lastRepeatAt=now;send(cmd);
             }
           } else if(!actionLocked && g!==lastGesture && now-lastActionAt>=ONE_SHOT_COOLDOWN_MS) {
@@ -203,6 +224,7 @@ function loop() {
           }
         }
       } else {
+        holdStartedAt=0;
         if(lastUiGesture!=="neutral") {
           $("#detected").innerHTML="Mano detectada<span>Posición neutral: listo para otro gesto.</span>";
           $("#confidence").textContent="Rearmando";
@@ -220,7 +242,7 @@ function loop() {
         $("#confidence").textContent="—";
         lastUiGesture="none";
       }
-      stableGesture="";stableFrames=0;lastGesture="";lastRepeatAt=0;
+      stableGesture="";stableFrames=0;lastGesture="";lastRepeatAt=0;holdStartedAt=0;
       actionLocked=false;neutralSince=0;motionSamples=[];
     }
   }
