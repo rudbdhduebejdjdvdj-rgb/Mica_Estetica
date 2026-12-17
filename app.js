@@ -31,7 +31,7 @@ const ONE_SHOT_COOLDOWN_MS = 750;
 const NEUTRAL_REARM_MS = 280;
 const REPEATABLE_ACTIONS = new Set(["volume_up","volume_down","up","down","left","right"]);
 let lastRepeatAt = 0, sendInFlight = false;
-let actionLocked = false, neutralSince = 0, lastUiGesture = "";
+let actionLocked = false, neutralSince = 0, lastUiGesture = "", lastActionAt = 0;
 
 function render() {
   $("#gesturePreview").innerHTML = Object.entries(labels).map(([k,v]) =>
@@ -141,7 +141,7 @@ async function start() {
     try { landmarker=await HandLandmarker.createFromOptions(vision,options); }
     catch { options.baseOptions.delegate="CPU";landmarker=await HandLandmarker.createFromOptions(vision,options); }
     running=true;stableGesture="";stableFrames=0;lastVideoTime=-1;motionSamples=[];
-    lastGesture="";lastRepeatAt=0;actionLocked=false;neutralSince=0;lastUiGesture="";
+    lastGesture="";lastRepeatAt=0;actionLocked=false;neutralSince=0;lastUiGesture="";lastActionAt=0;
     $("#cameraMsg").textContent="Cámara activa. Haz gestos claros dentro del recuadro.";
     loop();
   } catch(e) { $("#cameraMsg").textContent="No se pudo activar: "+e.message; }
@@ -185,8 +185,8 @@ function loop() {
 
         if(swipe) {
           // Los barridos son siempre acciones únicas, con bloqueo antirrepetición.
-          if(stableFrames>=2 && !actionLocked && now-lastSwipeAt>=0) {
-            actionLocked=true;lastGesture=g;
+          if(!actionLocked && now-lastActionAt>=ONE_SHOT_COOLDOWN_MS) {
+            actionLocked=true;lastGesture=g;lastActionAt=now;
             send(mappings[g]);
           }
         } else if(stableFrames>=2) {
@@ -196,9 +196,9 @@ function loop() {
             if(!lastRepeatAt || now-lastRepeatAt>=HOLD_REPEAT_MS) {
               lastRepeatAt=now;send(cmd);
             }
-          } else if(!actionLocked && g!==lastGesture) {
+          } else if(!actionLocked && g!==lastGesture && now-lastActionAt>=ONE_SHOT_COOLDOWN_MS) {
             // Una orden por gesto. Para otra orden hay que pasar por posición neutral.
-            actionLocked=true;lastGesture=g;
+            actionLocked=true;lastGesture=g;lastActionAt=now;
             send(cmd);
           }
         }
