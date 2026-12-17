@@ -191,7 +191,7 @@ function loop() {
           }
         } else if(stableFrames>=2) {
           const cmd=mappings[g];
-          if(cmd && REPEATABLE_ACTIONS.has(cmd)) {
+          if(cmd && REPEATABLE_ACTIONS.has(cmd) && !actionLocked) {
             // Volumen y navegación se repiten solo mientras el gesto siga estable.
             if(!lastRepeatAt || now-lastRepeatAt>=HOLD_REPEAT_MS) {
               lastRepeatAt=now;send(cmd);
