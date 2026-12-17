@@ -1,24 +1,33 @@
-# Mica Estética Integral Avanzada
+# ULTRON · Gesture Studio
 
-Static website concept for Mica Estética Integral Avanzada in Guadalajara, Spain.
+Interfaz web para detectar gestos de mano con MediaPipe en el navegador y enviar acciones permitidas al televisor Hisense VIDAA mediante un puente local en macOS.
 
-## Stack
-- Static HTML, CSS and vanilla JavaScript
-- Responsive layout, accessible navigation and local SVG/WebP assets
-- No analytics, cookies, external booking API or form submission configured
+## 1. Requisitos
+- Mac en la misma red que la TV (192.168.0.156).
+- Emparejamiento VIDAA ya realizado con `tv auth pair`.
+- El CLI `tv` instalado en `~/ultron/.venv` mediante `vidaa-control`.
+- Navegador moderno y permiso de cámara. La cámara requiere HTTPS o localhost.
 
-## Deploy with GitHub Pages
-1. Open the repository Settings → Pages.
-2. Under Build and deployment, choose GitHub Actions as the source.
-3. The workflow in .github/workflows/pages.yml deploys the site on pushes to main.
-4. Open the Pages URL shown in the repository settings after the first successful deployment.
+## 2. Arrancar el puente local
+En Terminal:
+```bash
+cd ~/ultron
+source .venv/bin/activate
+python -m pip install vidaa-control
+```
+Descarga este repositorio y ejecuta:
+```bash
+chmod +x start.sh
+./start.sh
+```
+El puente queda en `http://127.0.0.1:8765`. No lo expongas a Internet ni cambies a `0.0.0.0` sin configurar autenticación y HTTPS.
 
-## Before publishing for the business
-This is a presentation concept, not an approved official website. Confirm every service, device, opening hour and price with the business. The generated spa photo is illustrative and is not a photograph of Mica's premises; replace it with photographs supplied and authorized by the owner. Confirm the preferred booking destination and social accounts. Add legal/privacy information before collecting personal data.
+## 3. Usar la web
+Abre la web publicada por GitHub Pages o sirve los archivos en localhost. En Ajustes deja `http://127.0.0.1:8765`. Activa la cámara y prueba primero gestos suaves. Puedes reasignar comandos en Mis gestos.
 
-## Contact details currently used
-- Address: Travesía Santo Domingo, 8, 19001 Guadalajara, Spain
-- Phone: +34 685 61 05 60
-- Email de contacto y destinatario para enviar la propuesta de la web: esteticamica8@gmail.com
-
-The site is static and needs no build step.
+## Privacidad y límites
+- El vídeo se procesa localmente en el navegador; no se guarda ni se transmite al puente.
+- El puente acepta únicamente acciones incluidas en una lista permitida, nunca comandos de shell enviados por el navegador.
+- La detección usa reglas geométricas básicas; la iluminación, orientación y cámara afectan a la precisión.
+- GitHub Pages solo aloja HTML/CSS/JS: no ejecuta `server.py`. El puente debe correr en el Mac.
+- El acceso desde iPhone a la cámara necesita HTTPS y un puente accesible de forma segura; esta configuración inicial está pensada para usar la cámara del propio Mac.
